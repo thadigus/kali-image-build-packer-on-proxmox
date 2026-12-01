@@ -1,137 +1,63 @@
-# Kali Base Image Build with Hashicorp Packer
+# Kali Base Image Build with HashiCorp Packer
 
-This was my attempt at automating Kali builds in Proxmox with Hashicorp Packer. Most of the config is done with the sensitive variables file which will allow you to provision a user and SSH key. Ansible is used for post-install customizations and I'd really recommend that you build your own playbook to make Kali work the way you'd like it.
+> [!NOTE]
+> **Canonical source:** This repository lives on our self-hosted (not public) Forgejo instance at **`git.turnerservices.cloud`**. Public mirrors on **GitHub**, **GitLab**, and **Codeberg** are **read-only**.
 
-Start out with installing Packer on your machine and editing the sensitive vars file. Make sure the version of Kali you'd like to use is installed at `local:iso/kali-linux-2024.4-installer-amd64.iso` on the Proxmox target since downloading the ISO each time is not super fun. Additionally, you can override this ISO location in the sensitive vars file. This is mainly intended for a home lab environment so take everything with a grain of salt and feel free to tinker. If you have any issues please feel free to open one [at the issues tab](https://gitlab.com/thadigus/kali-image-build-packer-on-proxmox/-/issues)!
+This is a fully automated installation of Kali Linux for Proxmox hypervisor hosts, using HashiCorp Packer. This will install, configure and save to template a VM with Kali installed and ready to be cloned and used. Most of the template level configuration is done through the sensitive vars file which must be copied. The post-clone Kali OS configuration relies heavily on the cloud-init drive.
 
-It's important to know that Kali will not let you install without a password so my script will generate a random, very long, password for the user account and then the preseed file will use that password for the install. The password is then passed into Ansible. This means that you will likely want to change the password when you're done with Ansible so you can access the account. Be sure to set the password you'd like using the Ansible playbook, or you can install an SSH key. 
-
-### Sample Preseed File
-
-This is the basic Preseed file if you just need a general reference for your own project. I found it somewhat hard to track this down and get it working so here's what worked for me. Be sure to note the Packer variables noted with `${variablename}` in the file. Those variables are filled by Packer at runtime as a part of the build process. This way it's fairly modular.
-
-```preseed
-### Kali Linux Preseed Configuration
-# This is the default preseed file to install a Kali Linux instance and setup for Ansible automated management.
-# Heavy use of the following file: https://gitlab.com/kalilinux/recipes/kali-preseed-examples/-/blob/main/kali-linux-rolling-preseed.cfg?ref_type=heads
-
-d-i debian-installer/locale string en_US.UTF-8
-d-i console-keymaps-at/keymap select us
-d-i mirror/country string United States
-d-i mirror/http/hostname string http.kali.org
-d-i mirror/http/directory string /kali
-d-i keyboard-configuration/xkb-keymap select us
-d-i mirror/http/proxy string
-d-i mirror/suite string kali-rolling
-d-i mirror/codename string kali-rolling
-
-d-i clock-setup/utc boolean true
-d-i time/zone string America/Indiana/Indianapolis
-
-# Disable security, volatile and backports
-d-i apt-setup/services-select multiselect 
-
-# Enable contrib and non-free
-d-i apt-setup/non-free boolean true
-d-i apt-setup/contrib boolean true
-
-# Disable source repositories too
-d-i apt-setup/enable-source-repositories boolean false
-
-# Partitioning
-d-i partman-auto/method string regular
-d-i partman-lvm/device_remove_lvm boolean true
-d-i partman-md/device_remove_md boolean true
-d-i partman-lvm/confirm boolean true
-d-i partman-auto/choose_recipe select atomic
-d-i partman-auto/disk string /dev/sda
-d-i partman/confirm_write_new_label boolean true
-d-i partman/choose_partition select finish
-d-i partman/confirm boolean true
-d-i partman/confirm_nooverwrite boolean true
-d-i partman-partitioning/confirm_write_new_label boolean true
-
-# Disable CDROM entries after install
-d-i apt-setup/disable-cdrom-entries boolean true
-
-# Upgrade installed packages and install OpenSSH for Ansible
-d-i pkgsel/upgrade select full-upgrade
-d-i pkgsel/include string openssh-server
-
-# Change default hostname
-d-i netcfg/get_hostname string kali
-d-i netcfg/get_domain string turnerservices.cloud
-d-i netcfg/choose_interface select auto
-d-i netcfg/dhcp_timeout string 60
-d-i hw-detect/load_firmware boolean false
-
-# Account Setup
-d-i passwd/root-login boolean false
-d-i passwd/make-user boolean true
-d-i passwd/user-fullname string Turner Ansible Service Account
-d-i passwd/username string ${ssh_user}
-d-i passwd/user-password password ${build_passwd} 
-d-i passwd/user-password-again password ${build_passwd}
-
-d-i apt-setup/use_mirror boolean true
-d-i grub-installer/only_debian boolean true
-d-i grub-installer/with_other_os boolean false
-d-i grub-installer/bootdev string /dev/sda
-d-i finish-install/reboot_in_progress note
-
-# Disable popularity-contest
-popularity-contest popularity-contest/participate boolean false
-
-# Late Command to Install Additional Software and Configure Network
-d-i preseed/late_command string in-target systemctl enable ssh
-```
+The installation defaults to UEFI installs and secure user provisioning. Secure Boot is off, because Kali's installer won't boot with it enabled. The OS is installed with a randomized build password and SSH key. The SSH key is cleared after installation while the long random password remains. Therefore Proxmox's cloud-init drive feature must be used to provision users and settings once the machine has been cloned. At the end of the build process, the `packer` provisioning user is de-privileged, and the authorized key is deleted; fully neutralizing the provisioning process for security.
 
 ## Packer Configuration
 
-Luckily Packer configures itself for the most part. Be sure to follow Packer documentation for installation and troubleshooting of the first `init` and `verify` steps but most of this should be fairly straight forward. You can use the Packer Docker image to get started but I've had limited compatability with Ansible.
+A Proxmox API token is required, and Packer will instruct Proxmox to download the pinned Kali Linux installer ISO to the Proxmox host in order to install. We have employed a Renovate config to try to keep the Kali ISO version at the latest release from Kali.
+
+### Requirements
+
+The machine running Packer must be accessible by the VM that is being installed against. This is required to deliver the auto-install resources such as the preseed file. The machine running Packer must also have line of sight to the Proxmox API. It is not recommended to run Packer behind a NAT. If you have to, then you need to set the IP and port in the secure vars file below.
+
+- **Packer Version:** exactly the version in `required_version` in the `kali-base-install.pkr.hcl` file
+- **Other Packages:** `ssh-keygen` and `openssl`
+
+Proxmox hosts must be able to reach the internet in order to download the Kali Linux ISO.
 
 ### Sample Secure Vars
 
-Ensure that your secure vars are configured with at least the following lines at `./kali-packer-install-sensitive.auto.pkrvars.hcl`. These are the variables that have been set aside to make sure that this works for your given Proxmox environment. The Ansible user is used for post-install steps and for any other customizatoin you'd like to do. Be sure to add your own tasks/roles to `kali-packer-config.yml` for your own custom template.
-
 ```hcl
-/*
-    DESCRIPTION:
-    Build account variables used for all builds.
-    - Variables are passed to and used by guest operating system configuration files (e.g., ks.cfg, autounattend.xml).
-    - Variables are passed to and used by configuration scripts.
-*/
+// Copy in kali-packer-install-sensitive.auto.pkrvars.hcl, or set as Packer environment variables.
+proxmox_url    = "https://pve.example.cloud:8006/api2/json"
+proxmox_user   = "packer@pve!build"
+proxmox_apikey = "00000000-0000-0000-0000-000000000000"
+proxmox_node   = "pve1"
 
-// Default Account Credentials
-ssh_user                 = "ANSIBLE_SERVICE_ACCOUNT_USER" //SSH Username for Preseed/Kickstart to configure so Ansible can get into provision afterwards
-build_key                = "ssh-rsa AAAAB3NzaC1yc....x/vq1OaLAz6pYk8=" // Actual public key you'd like installed for the Ansible user to be allowed in.
+storage_pool     = "local-lvm"
+iso_storage_pool = "local"
+vlan_tag         = ""
 
-/*
-    DESCRIPTION:
-    Proxmox WebUI variables used for Linux builds. 
-    - Variables are use by the source blocks.
-*/
+// Optional overrides, shown with their defaults.
+// insecure_skip_tls_verify = true
+// vm_id                    = 997
+// vm_name                  = "kali-base-image"
+// bridge                   = "vmbr0"
+// cores                    = 2
+// memory                   = 4096
+// disk_size                = "40G"
+// ssh_user                 = "packer"
 
-//Proxmox Credentials
-proxmox_host             = "10.x.x.x"
-proxmox_node             = "PROXMOXNODE"
-proxmox_user             = "root@pam!APIKEY"
-proxmox_apikey           = "XXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXX"
-
-// VM Config
-vlan_tag                 = ""
-storage_pool             = ""
-
-// Optional Override for path to Ansible playbook (assumes you're starting at top level directory on your Git repo)
-// ansible_provisioner_playbook_path = ""
-// Optional override on a different ISO location
-// kali_boot_iso_path = "local:iso/local:iso/kali-linux-installer.iso"
+// Optional, specify the address and port the installer can reach it on.
+// http_ip   = "192.0.2.10"
+// http_port = 8100
 ```
+
+A sample of the preseed file can be found at `preseed.cfg` in this repo.
 
 ### Script for Packer Build processes
 
-I've tried my best to make this a super straight forward build process. This script can be ran once you've installed Packer, setup the variables file, and make sure that the ISO is present in the right location. Maybe in the future I'll augment this with an Ansible playbook and a Docker container with all of the dependencies already installed.
+A build script has been included, which will automatically generate a throwaway SSH key and password, run `packer init` and then `packer build -force` with any extra Packer arguments provided. Note that `-force` is used in order to replace an existing VM or template with the same VM ID or name. This is done purposefully to allow automation to run the build routinely so you always have an up to date template.
 
 ```shell
-kali-packer-build.sh
+./kali-packer-build.sh [packer build options]
 ```
+
+### AI Disclosure
+
+This project is written with the help of a hosted AI coding agent. While AI writes much of the code, all comments and documentation are written by me. I use natural language to prescribe code implementations, review every change before it merges, and use search enabled models to research better solutions where possible. It is my goal to responsibly use and disclose the use of LLMs in projects that I make available to the community.

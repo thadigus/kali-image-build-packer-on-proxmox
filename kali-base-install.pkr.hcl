@@ -1,166 +1,211 @@
 packer {
+  # renovate: datasource=github-releases depName=hashicorp/packer
+  required_version = "= 1.16.3"
   required_plugins {
     proxmox = {
-      version = "= 1.2.1"
+      # renovate: datasource=github-releases depName=hashicorp/packer-plugin-proxmox
+      version = "= 1.2.4"
       source  = "github.com/hashicorp/proxmox"
     }
-    git = {
-      version = ">= 0.4.2"
-      source  = "github.com/ethanmdavidson/git"
-    }
-    ansible = {
-      version = ">= 1.1.0"
-      source  = "github.com/hashicorp/ansible"
-    }
   }
-}
-
-//  BLOCK: data
-//  Defines the data sources.
-
-data "git-repository" "cwd" {}
-
-//  BLOCK: variable
-//  The many variables defined for build.
-
-variable "proxmox_host" {
-    type = string
-}
-
-variable "proxmox_node" {
-    type = string
 }
 
 variable "proxmox_url" {
-    type = string
-    default = ""
+  type = string
+}
+
+variable "proxmox_node" {
+  type = string
 }
 
 variable "proxmox_user" {
-    type = string
+  type = string
 }
 
 variable "proxmox_apikey" {
-    type = string
+  type      = string
+  sensitive = true
+}
+
+variable "insecure_skip_tls_verify" {
+  type    = bool
+  default = true
+}
+
+variable "vm_id" {
+  type    = number
+  default = 997
+}
+
+variable "vm_name" {
+  type    = string
+  default = "kali-base-image"
+}
+
+variable "bridge" {
+  type    = string
+  default = "vmbr0"
 }
 
 variable "vlan_tag" {
-    type = string
-    default = ""
+  type    = string
+  default = ""
 }
 
 variable "storage_pool" {
-    type = string
-    default = "local-lvm"
+  type    = string
+  default = "local-lvm"
+}
+
+variable "iso_storage_pool" {
+  type    = string
+  default = "local"
+}
+
+variable "cores" {
+  type    = number
+  default = 2
+}
+
+variable "memory" {
+  type    = number
+  default = 4096
+}
+
+variable "disk_size" {
+  type    = string
+  default = "40G"
 }
 
 variable "ssh_user" {
-    type = string
+  type    = string
+  default = "packer"
 }
 
 variable "ssh_private_key_file" {
-    type = string
-}  
+  type = string
+}
 
 variable "build_key" {
-    type = string
+  type = string
 }
 
 variable "build_passwd_local" {
-    type = string
+  type      = string
+  sensitive = true
 }
 
-variable "ansible_provisioner_playbook_path" {
-    type = string
-    default = "kali-packer-config.yml"
+variable "http_ip" {
+  type    = string
+  default = ""
 }
 
-variable "kali_boot_iso_path" {
-    type = string
-    default = "local:iso/kali-linux-installer.iso"
+variable "http_port" {
+  type    = number
+  default = 0
 }
 
 locals {
-  proxmox_api_url = var.proxmox_url != "" ? var.proxmox_url : "https://${var.proxmox_host}:8006/api2/json"
-  iso_path = "{{var.iso_path}}"
-  data_source_content = {
+  # renovate: datasource=custom.kali-releases depName=kali-linux-installer
+  kali_version      = "2026.3"
+  kali_iso_checksum = "sha256:db9cbed33edb45727d16911813c2434fcd1419585007884153be22a03b30ec2f"
+
+  # Packer behind NAT (in a container) must hand the installer an address it can reach.
+  http_ip = var.http_ip != "" ? var.http_ip : "{{ .HTTPIP }}"
+  preseed = {
     "/preseed.cfg" = templatefile("${abspath(path.root)}/preseed.cfg", {
-      ssh_user                 = var.ssh_user
-      build_key                = var.build_key
-      build_passwd             = var.build_passwd_local
-      }
-    )
+      ssh_user     = var.ssh_user
+      build_key    = var.build_key
+      build_passwd = var.build_passwd_local
+    })
   }
-  data_source_command = "preseed/url=http://{{ .HTTPIP }}:{{ .HTTPPort }}/preseed.cfg"
 }
 
-source "proxmox-iso" "kali-tpl" {
+source "proxmox-iso" "kali" {
+  proxmox_url              = var.proxmox_url
+  username                 = var.proxmox_user
+  token                    = var.proxmox_apikey
+  insecure_skip_tls_verify = var.insecure_skip_tls_verify
+  node                     = var.proxmox_node
+  # Proxmox downloads the ISO in one API task, which can outlast the plugin's 1-minute default.
+  task_timeout = "30m"
 
-    proxmox_url = local.proxmox_api_url
-    insecure_skip_tls_verify = true
-    node = var.proxmox_node
-    boot_iso {
-      type = "scsi"
-      iso_file = var.kali_boot_iso_path
-      unmount = true
-    }
-    vm_name = "kali-base-image"
-    vm_id = 997
-    username = var.proxmox_user
-    token = var.proxmox_apikey
-    os = "l26"
-    bios = "ovmf"
-    machine = "q35"
-    efi_config {
-      efi_storage_pool  = var.storage_pool
-      pre_enrolled_keys = false
-      efi_format        = "raw"
-      efi_type          = "4m"
-    }
-    qemu_agent = true
-    tpm_config {
-      tpm_version 	    = "v2.0"
-      tpm_storage_pool  = var.storage_pool
-    }
-    cpu_type = "host"
-    cores = "2"
-    memory = "4096"
-    scsi_controller = "virtio-scsi-pci"
-    disks {
-      type              = "scsi"
-      disk_size         = "40G"
-      storage_pool      = var.storage_pool
-      format	          = "raw"
-    }
-    network_adapters {
-      bridge            = "vmbr0"
-      vlan_tag          = var.vlan_tag
-      model             = "virtio"
-    }
-    communicator        = "ssh"
-    ssh_username        = var.ssh_user
-    ssh_password        = var.build_passwd_local
-    ssh_timeout         = "30m"
-    ssh_handshake_attempts = "100"
-    boot_command = ["<wait15s>", "<e><bs><down><down><down><down>", "<bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs>", " auto=true url=http://{{ .HTTPIP }}:{{ .HTTPPort }}/preseed.cfg priority=critical", "<enter>", "<leftCtrlOn>x<leftCtrlOff>"]
-    http_content        = local.data_source_content
+  vm_id   = var.vm_id
+  vm_name = var.vm_name
+  os      = "l26"
+  bios    = "ovmf"
+  machine = "q35"
+  efi_config {
+    efi_storage_pool = var.storage_pool
+    # Kali doesn't support Secure Boot: its installer won't boot with the Microsoft keys enrolled.
+    pre_enrolled_keys = false
+    efi_format        = "raw"
+    efi_type          = "4m"
+  }
+  tpm_config {
+    tpm_version      = "v2.0"
+    tpm_storage_pool = var.storage_pool
+  }
+  qemu_agent      = true
+  cpu_type        = "host"
+  cores           = var.cores
+  memory          = var.memory
+  scsi_controller = "virtio-scsi-pci"
+  disks {
+    type         = "scsi"
+    disk_size    = var.disk_size
+    storage_pool = var.storage_pool
+    format       = "raw"
+  }
+  network_adapters {
+    bridge   = var.bridge
+    vlan_tag = var.vlan_tag
+    model    = "virtio"
+  }
+  cloud_init              = true
+  cloud_init_storage_pool = var.storage_pool
+
+  boot_iso {
+    type = "scsi"
+    iso_urls = [
+      "https://cdimage.kali.org/kali-${local.kali_version}/kali-linux-${local.kali_version}-installer-amd64.iso",
+      "https://old.kali.org/kali-images/kali-${local.kali_version}/kali-linux-${local.kali_version}-installer-amd64.iso",
+    ]
+    iso_checksum     = local.kali_iso_checksum
+    iso_storage_pool = var.iso_storage_pool
+    iso_download_pve = true
+    unmount          = true
+  }
+  http_content  = local.preseed
+  http_port_min = var.http_port != 0 ? var.http_port : 8000
+  http_port_max = var.http_port != 0 ? var.http_port : 9000
+  boot_command = [
+    "<wait15s>",
+    "<e><bs><down><down><down><down>",
+    "<bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs><bs>",
+    " auto=true url=http://${local.http_ip}:{{ .HTTPPort }}/preseed.cfg priority=critical",
+    "<enter>",
+    "<leftCtrlOn>x<leftCtrlOff>",
+  ]
+
+  communicator           = "ssh"
+  ssh_username           = var.ssh_user
+  ssh_private_key_file   = var.ssh_private_key_file
+  ssh_timeout            = "30m"
+  ssh_handshake_attempts = 100
 }
 
 build {
-    sources = ["source.proxmox-iso.kali-tpl"]
+  sources = ["source.proxmox-iso.kali"]
 
-    provisioner "ansible" {
-    user          = var.ssh_user
-    playbook_file = "${path.cwd}/${var.ansible_provisioner_playbook_path}"
-    extra_arguments = [
-      "--scp-extra-args", "'-O'", // Added to include work around https://github.com/hashicorp/packer/issues/11783#issuecomment-1137052770
-      "--extra-vars", "build_key='${var.build_key}'"
-    ]
-    ansible_env_vars = [
-      "ANSIBLE_CONFIG=${path.cwd}/ansible.cfg",
-      "ANSIBLE_PYTHON_INTERPRETER=/usr/bin/python3",
-      "ANSIBLE_PASSWORD=${var.build_passwd_local}",
-      "ANSIBLE_BECOME_PASS=${var.build_passwd_local}"
+  provisioner "shell" {
+    execute_command = "sudo sh -eux '{{ .Path }}'"
+    inline = [
+      "cloud-init clean --logs --configs all",
+      "truncate -s 0 /etc/machine-id",
+      "rm -f /var/lib/dbus/machine-id",
+      "usermod -G '' ${var.ssh_user}",
+      "rm -f /etc/sudoers.d/packer-build ~${var.ssh_user}/.ssh/authorized_keys",
     ]
   }
 }
