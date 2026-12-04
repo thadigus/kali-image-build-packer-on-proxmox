@@ -42,6 +42,11 @@ variable "vm_name" {
   default = "kali-base-image"
 }
 
+variable "pool" {
+  type    = string
+  default = ""
+}
+
 variable "bridge" {
   type    = string
   default = "vmbr0"
@@ -132,6 +137,7 @@ source "proxmox-iso" "kali" {
 
   vm_id   = var.vm_id
   vm_name = var.vm_name
+  pool    = var.pool
   os      = "l26"
   bios    = "ovmf"
   machine = "q35"
