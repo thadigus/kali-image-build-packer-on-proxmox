@@ -112,8 +112,8 @@ variable "http_port" {
 
 locals {
   # renovate: datasource=custom.kali-releases depName=kali-linux-installer
-  kali_version      = "2026.3"
-  kali_iso_checksum = "sha256:db9cbed33edb45727d16911813c2434fcd1419585007884153be22a03b30ec2f"
+  kali_version      = "2026.4"
+  kali_iso_checksum = "sha256:d5adef136e9d94ab207dd4d12418907b839692ceb759516cd2eeb65bef7da56e"
 
   # Packer behind NAT (in a container) must hand the installer an address it can reach.
   http_ip = var.http_ip != "" ? var.http_ip : "{{ .HTTPIP }}"
